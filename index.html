@@ -31,6 +31,15 @@
   .icon:hover { color:var(--accent); }
   .icon.has-note { color:var(--accent); }
   .icon.del:hover { color:#e5484d; }
+  .progress { color:var(--muted); font-size:.85rem; }
+  .subs { list-style:none; margin:8px 0 0 30px; padding:0; background:none; border-radius:0; }
+  .subs li { padding:6px 0; border-bottom:0; }
+  .subs li.done .row span { text-decoration:line-through; color:var(--muted); }
+  .subs .row input[type=checkbox] { width:16px; height:16px; }
+  .subs .row span { font-size:.95rem; }
+  .sub-form { display:flex; gap:6px; margin:6px 0 0 30px; }
+  .sub-form input[type=text] { padding:6px 8px; font-size:.95rem; }
+  .sub-form button { padding:6px 12px; font-size:.9rem; }
   .note { margin:8px 0 0 30px; color:var(--muted); font-size:.9rem; white-space:pre-wrap; word-break:break-word; cursor:pointer; }
   textarea { display:block; width:calc(100% - 30px); margin:8px 0 0 30px; padding:8px 10px; font-size:.95rem; resize:vertical; min-height:70px; }
   footer { display:flex; justify-content:space-between; margin-top:12px; color:var(--muted); font-size:.9rem; }
@@ -103,10 +112,18 @@
   let ref = null;
   let unsub = null;
   const openNotes = new Set();   // ids of tasks whose note editor is open
+  const openSubForms = new Set(); // ids of tasks whose "add subitem" field is open
   let renderPending = false;     // a remote update arrived while typing a note
 
   const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()));
-  const normalize = list => list.map(t => ({ id: t.id || newId(), text: t.text, done: !!t.done, note: t.note || "" }));
+  const normalize = list => list.map(t => ({
+    id: t.id || newId(), text: t.text, done: !!t.done, note: t.note || "",
+    subs: (t.subs || []).map(s => ({ id: s.id || newId(), text: s.text, done: !!s.done }))
+  }));
+  const isEditing = () => {
+    const el = document.activeElement;
+    return el && (el.tagName === "TEXTAREA" || el.classList.contains("sub-input"));
+  };
 
   $("signin").onclick = async () => {
     statusEl.textContent = "";
@@ -117,7 +134,7 @@
 
   onAuthStateChanged(auth, user => {
     if (unsub) { unsub(); unsub = null; }
-    ref = null; todos = []; openNotes.clear();
+    ref = null; todos = []; openNotes.clear(); openSubForms.clear();
     $("login").hidden = !!user;
     $("app").hidden = !user;
     $("signout").hidden = !user;
@@ -128,7 +145,7 @@
     unsub = onSnapshot(ref, snap => {
       if (snap.metadata.hasPendingWrites) return;
       todos = snap.exists() ? normalize(snap.data().todos || []) : [];
-      if (document.activeElement && document.activeElement.tagName === "TEXTAREA") renderPending = true;
+      if (isEditing()) renderPending = true;
       else render();
     }, err => { statusEl.textContent = "Sync error: " + err.message; });
     render();
@@ -158,6 +175,22 @@
 
       const span = document.createElement("span");
       span.textContent = t.text;
+      if (t.subs.length) {
+        const prog = document.createElement("span");
+        prog.className = "progress";
+        prog.textContent = " " + t.subs.filter(s => s.done).length + "/" + t.subs.length;
+        span.append(prog);
+      }
+
+      const subBtn = document.createElement("button");
+      subBtn.className = "icon";
+      subBtn.textContent = "+";
+      subBtn.title = "Add subitem";
+      subBtn.onclick = () => {
+        openSubForms.has(t.id) ? openSubForms.delete(t.id) : openSubForms.add(t.id);
+        render();
+        focusSubInput(t.id);
+      };
 
       const noteBtn = document.createElement("button");
       noteBtn.className = "icon" + (t.note ? " has-note" : "");
@@ -174,10 +207,55 @@
 
       const del = document.createElement("button");
       del.className = "icon del"; del.textContent = "×"; del.title = "Delete";
-      del.onclick = () => { openNotes.delete(t.id); todos.splice(i, 1); commit(); };
+      del.onclick = () => { openNotes.delete(t.id); openSubForms.delete(t.id); todos.splice(i, 1); commit(); };
 
-      row.append(cb, span, noteBtn, del);
+      row.append(cb, span, subBtn, noteBtn, del);
       li.append(row);
+
+      if (t.subs.length) {
+        const ul = document.createElement("ul");
+        ul.className = "subs";
+        t.subs.forEach((s, j) => {
+          const sli = document.createElement("li");
+          if (s.done) sli.className = "done";
+          const srow = document.createElement("div");
+          srow.className = "row";
+          const scb = document.createElement("input");
+          scb.type = "checkbox"; scb.checked = s.done;
+          scb.onchange = () => { s.done = scb.checked; commit(); };
+          const stext = document.createElement("span");
+          stext.textContent = s.text;
+          const sdel = document.createElement("button");
+          sdel.className = "icon del"; sdel.textContent = "×"; sdel.title = "Delete subitem";
+          sdel.onclick = () => { t.subs.splice(j, 1); commit(); };
+          srow.append(scb, stext, sdel);
+          sli.append(srow);
+          ul.append(sli);
+        });
+        li.append(ul);
+      }
+
+      if (openSubForms.has(t.id)) {
+        const f = document.createElement("form");
+        f.className = "sub-form";
+        const inp = document.createElement("input");
+        inp.type = "text"; inp.className = "sub-input"; inp.dataset.id = t.id;
+        inp.placeholder = "Add a subitem…"; inp.autocomplete = "off";
+        const add = document.createElement("button");
+        add.textContent = "Add";
+        f.append(inp, add);
+        f.onsubmit = e => {
+          e.preventDefault();
+          const text = inp.value.trim();
+          if (!text) return;
+          t.subs.push({ id: newId(), text, done: false });
+          commit();
+          focusSubInput(t.id);   // stay in the field to add several in a row
+        };
+        inp.onkeydown = e => { if (e.key === "Escape") { openSubForms.delete(t.id); render(); } };
+        inp.onblur = () => { if (renderPending) setTimeout(() => { if (!isEditing()) render(); }); };
+        li.append(f);
+      }
 
       if (openNotes.has(t.id)) {
         const ta = document.createElement("textarea");
@@ -211,15 +289,24 @@
     $("count").textContent = left + " item" + (left === 1 ? "" : "s") + " left";
   }
 
+  function focusSubInput(id) {
+    const el = $("list").querySelector('input.sub-input[data-id="' + id + '"]');
+    if (el) el.focus();
+  }
+
   $("form").onsubmit = e => {
     e.preventDefault();
     const text = $("input").value.trim();
     if (!text) return;
-    todos.push({ id: newId(), text, done: false, note: "" });
+    todos.push({ id: newId(), text, done: false, note: "", subs: [] });
     $("input").value = "";
     commit();
   };
-  $("clear").onclick = () => { todos = todos.filter(t => !t.done); commit(); };
+  $("clear").onclick = () => {
+    todos = todos.filter(t => !t.done);
+    todos.forEach(t => { t.subs = t.subs.filter(s => !s.done); });
+    commit();
+  };
 </script>
 </body>
 </html>
